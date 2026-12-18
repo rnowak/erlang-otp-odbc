@@ -107,6 +107,7 @@
 #include <stdio.h>
 
 #ifdef UNIX
+#include <locale.h>
 #include <unistd.h>
 #include <netinet/tcp.h>
 #endif 
@@ -135,6 +136,7 @@
 #include "odbcserver.h"
 
 /* ---------------- Main functions ---------------------------------------*/
+static int init_process_locale(void);
 #ifndef TEST_HARNESS
 static void spawn_sup(const char *port);
 #ifdef WIN32
@@ -301,6 +303,15 @@ extern int test_expect_exit;
 
 /* ----------------- Main functions --------------------------------------*/
 
+static int init_process_locale(void)
+{
+#ifdef UNIX
+    return setlocale(LC_ALL, "") != NULL;
+#else
+    return 1;
+#endif
+}
+
 #ifndef TEST_HARNESS
 
 int main(void)
@@ -308,9 +319,15 @@ int main(void)
     byte *msg = NULL;
     char *temp = NULL, *supervisor_port = NULL, *odbc_port = NULL;
     size_t length;
+
 #ifdef WIN32
     _setmode(_fileno( stdin),  _O_BINARY);
 #endif
+
+    if (!init_process_locale()) {
+        fprintf(stderr, "Failed to activate locale from environment\n");
+        DO_EXIT(EXIT_FAILURE);
+    }
     
     msg = receive_erlang_port_msg();
 

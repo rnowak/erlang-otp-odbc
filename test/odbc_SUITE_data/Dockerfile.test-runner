@@ -7,8 +7,13 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Install unixODBC and PostgreSQL ODBC driver (available on all architectures)
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
+        locales \
         unixodbc-dev \
         odbc-postgresql \
+    && localedef --no-archive \
+        -i sv_SE \
+        -f ISO-8859-1 \
+        sv_SE.ISO-8859-1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Microsoft ODBC Driver 18 for SQL Server (amd64 only)

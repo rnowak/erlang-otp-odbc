@@ -62,6 +62,93 @@ static db_state make_test_state(Boolean binary_strings_mode) {
     return state;
 }
 
+#ifdef UNIX
+static char *copy_env(const char *name) {
+    const char *value = getenv(name);
+    return value == NULL ? NULL : strdup(value);
+}
+
+static void restore_env(const char *name, char *value) {
+    if (value == NULL) {
+        unsetenv(name);
+    } else {
+        setenv(name, value, 1);
+        free(value);
+    }
+}
+
+static int test_init_process_locale_with_lc_all(void) {
+    char *old_lc_all = copy_env("LC_ALL");
+    char *old_lang = copy_env("LANG");
+
+    setenv("LC_ALL", "C", 1);
+    setenv("LANG", "invalid-locale", 1);
+
+    TEST_ASSERT_EQ_INT(1, init_process_locale(), "LC_ALL=C should be accepted");
+    TEST_ASSERT(strcmp("C", setlocale(LC_ALL, NULL)) == 0,
+                "LC_ALL must take precedence over LANG");
+
+    restore_env("LC_ALL", old_lc_all);
+    restore_env("LANG", old_lang);
+    setlocale(LC_ALL, "C");
+    return 1;
+}
+
+static int test_init_process_locale_with_lang(void) {
+    char *old_lc_all = copy_env("LC_ALL");
+    char *old_lang = copy_env("LANG");
+    char *old_lc_ctype = copy_env("LC_CTYPE");
+
+    unsetenv("LC_ALL");
+    unsetenv("LC_CTYPE");
+    setenv("LANG", "C", 1);
+
+    TEST_ASSERT_EQ_INT(1, init_process_locale(), "LANG=C should be accepted");
+    TEST_ASSERT(strcmp("C", setlocale(LC_ALL, NULL)) == 0,
+                "LANG should be used when LC_ALL is unset");
+
+    restore_env("LC_ALL", old_lc_all);
+    restore_env("LANG", old_lang);
+    restore_env("LC_CTYPE", old_lc_ctype);
+    setlocale(LC_ALL, "C");
+    return 1;
+}
+
+static int test_init_process_locale_with_no_environment(void) {
+    char *old_lc_all = copy_env("LC_ALL");
+    char *old_lang = copy_env("LANG");
+
+    unsetenv("LC_ALL");
+    unsetenv("LANG");
+
+    TEST_ASSERT_EQ_INT(1, init_process_locale(),
+                       "unset LC_ALL and LANG should use the remaining locale environment");
+    TEST_ASSERT(setlocale(LC_ALL, NULL) != NULL,
+                "a valid locale should be active without LC_ALL and LANG");
+
+    restore_env("LC_ALL", old_lc_all);
+    restore_env("LANG", old_lang);
+    setlocale(LC_ALL, "C");
+    return 1;
+}
+
+static int test_init_process_locale_rejects_invalid_locale(void) {
+    char *old_lc_all = copy_env("LC_ALL");
+    char *old_lang = copy_env("LANG");
+
+    setenv("LC_ALL", "locale-that-does-not-exist", 1);
+    setenv("LANG", "C", 1);
+
+    TEST_ASSERT_EQ_INT(0, init_process_locale(),
+                       "invalid LC_ALL should fail instead of silently using LANG");
+
+    restore_env("LC_ALL", old_lc_all);
+    restore_env("LANG", old_lang);
+    setlocale(LC_ALL, "C");
+    return 1;
+}
+#endif
+
 /* ---- Helper: encode a param column header for init_param_column ----
  *
  * The Erlang side sends: {UserType, Max, InOrOut, Values}
@@ -960,6 +1047,15 @@ static int test_init_then_decode_wlongvarchar_zero_empty(void) {
 int main(void) {
     printf("odbcserver decode_params & buffer allocation tests\n");
     printf("==================================================\n\n");
+
+#ifdef UNIX
+    printf("Process locale initialization:\n");
+    RUN_TEST(test_init_process_locale_with_lc_all);
+    RUN_TEST(test_init_process_locale_with_lang);
+    RUN_TEST(test_init_process_locale_with_no_environment);
+    RUN_TEST(test_init_process_locale_rejects_invalid_locale);
+    printf("\n");
+#endif
 
     printf("SQL_C_CHAR list path:\n");
     RUN_TEST(test_decode_char_list_normal);
