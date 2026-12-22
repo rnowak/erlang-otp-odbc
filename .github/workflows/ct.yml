@@ -19,6 +19,12 @@ jobs:
         working-directory: test/odbc_SUITE_data
         run: docker compose --profile mssql --profile pg build
 
+      - name: Run database-free parameter tests
+        working-directory: test/odbc_SUITE_data
+        run: >-
+          docker compose --profile pg run --rm --no-deps test-runner-pg
+          rebar3 ct --suite=test/odbc_param_limit_SUITE,test/odbc_string_terminate_SUITE
+
       - name: Run PostgreSQL tests
         working-directory: test/odbc_SUITE_data
         run: docker compose --profile pg up --exit-code-from test-runner-pg

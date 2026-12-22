@@ -113,6 +113,10 @@
 %% Misc constants
 -define(DEFAULT_TIMEOUT, infinity).
 -define(STR_TERMINATOR, 0).
+%% A UTF-16 slot including its terminator must fit a signed 32-bit SQLLEN.
+-define(MAX_PARAM_STRING_LEN, ((1 bsl 30) - 2)).
+%% The port's ei decoder uses a signed int index.
+-define(MAX_ODBC_MSG_SIZE, ((1 bsl 31) - 1)).
 -define(MAX_SEQ_TIMEOUTS, 10).
 
 %% Handling of C exit codes

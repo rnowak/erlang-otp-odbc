@@ -953,6 +953,52 @@ static int test_init_then_decode_wlongvarchar_zero_empty(void) {
     return 1;
 }
 
+static int test_diagnostic_context(void) {
+    diagnos diag = {0};
+    char *msg = (char *)diag.error_msg;
+    append_error_msg(&diag, "driver error");
+    TEST_ASSERT(strcmp(msg, "driver error") == 0, "context fits");
+
+    memset(msg, 'x', MAX_ERR_MSG - 3);
+    msg[MAX_ERR_MSG - 3] = '\0';
+    append_error_msg(&diag, "abcd");
+    TEST_ASSERT_EQ_MEM("ab", msg + MAX_ERR_MSG - 3, 3, "context truncated with NUL");
+    append_error_msg(&diag, "more");
+    TEST_ASSERT_EQ_MEM("ab", msg + MAX_ERR_MSG - 3, 3, "full message unchanged");
+    return 1;
+}
+
+static int test_array_size_overflow(void) {
+    test_expect_exit = 1;
+    if (setjmp(test_exit_buf) == 0) {
+        free(safe_array_malloc(SIZE_MAX / 2 + 1, 2));
+        test_expect_exit = 0;
+        TEST_ASSERT(0, "overflow must fail before allocation");
+    }
+    test_expect_exit = 0;
+    TEST_ASSERT_EQ_INT(EXIT_ALLOC, test_exit_code, "allocation exit");
+    return 1;
+}
+
+static int test_large_parameter_offset(void) {
+    db_state state = make_test_state(TRUE);
+    SQLLEN indicator = 0;
+    param_array param = {0};
+    param_array *params = &param;
+    param.type.len = 2;
+    param.type.strlen_or_indptr_array = &indicator;
+    param.offset = INT_MAX;
+    /* A NULL advances the slot without requiring a multi-gigabyte buffer. */
+    ei_x_buff buf;
+    ei_x_new(&buf);
+    ei_x_encode_atom(&buf, "null");
+    int index = 0;
+    Boolean result = decode_params(&state, buf.buff, &index, &params, 0, 0, 1);
+    ei_x_free(&buf);
+    TEST_ASSERT(result && param.offset == (size_t)INT_MAX + 2, "offset crosses INT_MAX");
+    return 1;
+}
+
 /* ====================================================================
  * Main
  * ==================================================================== */
@@ -960,6 +1006,10 @@ static int test_init_then_decode_wlongvarchar_zero_empty(void) {
 int main(void) {
     printf("odbcserver decode_params & buffer allocation tests\n");
     printf("==================================================\n\n");
+
+    RUN_TEST(test_diagnostic_context);
+    RUN_TEST(test_array_size_overflow);
+    RUN_TEST(test_large_parameter_offset);
 
     printf("SQL_C_CHAR list path:\n");
     RUN_TEST(test_decode_char_list_normal);

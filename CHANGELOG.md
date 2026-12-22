@@ -30,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Bound diagnostic context messages to the available ODBC error buffer
+  (OTP-20439).
+- Validate string widths, values and encoded `param_query` request sizes
+  before sending them to the port. Use checked array allocations and
+  full-width parameter offsets in the port (OTP-20537).
 - Fix null terminator handling for parameterized string types, preventing
   buffer overflows in `decode_params`. CHAR list values had a double null
   terminator (Erlang and C both added one), and CHAR binary values received
