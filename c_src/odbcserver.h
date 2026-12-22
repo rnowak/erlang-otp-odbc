@@ -157,7 +157,7 @@ typedef struct {
 
 typedef struct {
     col_type type;
-    int offset;
+    size_t offset;
     SQLUSMALLINT input_output_type;
     union {
 	byte *string;

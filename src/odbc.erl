@@ -716,6 +716,14 @@ User's Guide.
 > param_query function. To learn which Erlang data type corresponds to an ODBC
 > data type see the Erlang to ODBC data type [mapping](databases.md#type) in the
 > User's Guide.
+
+String parameter widths must be integers from 0 to 1073741822. Narrow widths
+count bytes and wide widths count UTF-16 code units. Invalid widths or values
+return `{error, Reason}` before sending the query, where `Reason` is
+`{invalid_max_length, Type, Max}`, `{max_length_too_large, Type, Max, Limit}`
+or `{value_exceeds_max_length, Type, Max, Length}`. Binary lengths are in bytes.
+Encoded requests larger than 2147483647 bytes return
+`{error, {param_query_too_large, Size, Limit}}`.
 """.
 -spec param_query(ConnectionReference, SQLQuery, Params, TimeOut) ->
           Result | {error, Reason} when
@@ -728,24 +736,23 @@ User's Guide.
                 process_not_owner_of_odbc_connection |
                 common_reason().
 %%--------------------------------------------------------------------------
-param_query(ConnectionReference, SQLQuery, Params, infinity) 
-  when is_pid(ConnectionReference), is_list(SQLQuery), is_list(Params) ->
-    Values = param_values(Params),
-    NoRows = length(Values),
-    NewParams = lists:map(fun fix_params/1, Params),
-    ODBCCmd = [?PARAM_QUERY, term_to_binary({SQLQuery ++ [?STR_TERMINATOR],
-					     NoRows, NewParams})],
-    call(ConnectionReference, {param_query, ODBCCmd}, infinity);
-
 param_query(ConnectionReference, SQLQuery, Params, TimeOut)
   when is_pid(ConnectionReference), is_list(SQLQuery), is_list(Params),
-       is_integer(TimeOut), TimeOut > 0 ->
-    Values = param_values(Params),
-    NoRows = length(Values),
+       TimeOut =:= infinity orelse (is_integer(TimeOut) andalso TimeOut > 0) ->
+    try param_query_cmd(SQLQuery, Params) of
+        Cmd -> call(ConnectionReference, {param_query, Cmd}, TimeOut)
+    catch
+        throw:{odbc_param_error, Reason} -> {error, Reason}
+    end.
+
+param_query_cmd(SQLQuery, Params) ->
     NewParams = lists:map(fun fix_params/1, Params),
-    ODBCCmd = [?PARAM_QUERY, term_to_binary({SQLQuery ++ [?STR_TERMINATOR],
-					     NoRows, NewParams})],
-    call(ConnectionReference, {param_query, ODBCCmd}, TimeOut).
+    Term = {SQLQuery ++ [?STR_TERMINATOR], length(param_values(Params)), NewParams},
+    %% Include the command byte and the terminator added by odbc_send/2.
+    Size = erlang:external_size(Term) + 2,
+    Size =< ?MAX_ODBC_MSG_SIZE orelse
+        throw({odbc_param_error, {param_query_too_large, Size, ?MAX_ODBC_MSG_SIZE}}),
+    [?PARAM_QUERY, term_to_binary(Term)].
 
 %%--------------------------------------------------------------------------
 -doc(#{equiv => describe_table/3}).
@@ -1315,21 +1322,27 @@ fix_params({{sql_numeric, Precision, 0}, InOut,
 fix_params({{sql_numeric, Precision, Scale}, InOut, Values}) ->
         {?USER_NUMERIC, Precision, Scale, fix_inout(InOut), Values};
 fix_params({{sql_char, Max}, InOut, Values}) ->
-     NewValues = string_terminate(Values),
+    validate_string_params(sql_char, Max, Values),
+    NewValues = string_terminate(Values),
     {?USER_CHAR, Max, fix_inout(InOut), NewValues};
 fix_params({{sql_varchar, Max}, InOut, Values}) ->
-     NewValues = string_terminate(Values),
+    validate_string_params(sql_varchar, Max, Values),
+    NewValues = string_terminate(Values),
     {?USER_VARCHAR, Max, fix_inout(InOut), NewValues};
 fix_params({{sql_longvarchar, Max}, InOut, Values}) ->
-     NewValues = string_terminate(Values),
+    validate_string_params(sql_longvarchar, Max, Values),
+    NewValues = string_terminate(Values),
     {?USER_LONGVARCHAR, Max, fix_inout(InOut), NewValues};
 fix_params({{sql_wchar, Max}, InOut, Values}) ->
+    validate_string_params(sql_wchar, Max, Values),
     NewValues = wstring_terminate(Values),
     {?USER_WCHAR, Max, fix_inout(InOut), NewValues};
 fix_params({{sql_wvarchar, Max}, InOut, Values}) ->
+    validate_string_params(sql_wvarchar, Max, Values),
     NewValues = wstring_terminate(Values),
     {?USER_WVARCHAR, Max, fix_inout(InOut), NewValues};
 fix_params({{sql_wlongvarchar, Max}, InOut, Values}) ->
+    validate_string_params(sql_wlongvarchar, Max, Values),
     NewValues = wstring_terminate(Values),
     {?USER_WLONGVARCHAR, Max, fix_inout(InOut), NewValues};
 fix_params({{sql_longvarbinary, Max}, InOut, Values}) ->
@@ -1357,6 +1370,23 @@ fix_params({'sql_timestamp', InOut, Values}) ->
 %% default is IN %%%
 fix_params({Type, Values}) ->
     fix_params({Type, in, Values}).
+
+validate_string_params(Type, Max, _) when not is_integer(Max); Max < 0 ->
+    throw({odbc_param_error, {invalid_max_length, Type, Max}});
+validate_string_params(Type, Max, _) when Max > ?MAX_PARAM_STRING_LEN ->
+    throw({odbc_param_error, {max_length_too_large, Type, Max, ?MAX_PARAM_STRING_LEN}});
+validate_string_params(Type, Max, Values) ->
+    Wide = Type =:= sql_wchar orelse Type =:= sql_wvarchar orelse Type =:= sql_wlongvarchar,
+    MaxBytes = case Wide of true -> 2 * Max; false -> Max end,
+    lists:foreach(
+      fun(Value) when is_binary(Value), byte_size(Value) > MaxBytes ->
+              throw({odbc_param_error, {value_exceeds_max_length, Type, Max, byte_size(Value)}});
+         (Value) when is_list(Value), not Wide ->
+              Len = length(Value),
+              Len =< Max orelse
+                  throw({odbc_param_error, {value_exceeds_max_length, Type, Max, Len}});
+         (_) -> ok
+      end, Values).
 
 fix_inout(in) ->
     ?IN;

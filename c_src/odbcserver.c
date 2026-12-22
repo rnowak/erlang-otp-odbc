@@ -130,6 +130,7 @@
 #endif
 
 #include <limits.h>
+#include <stdint.h>
 
 #include "ei.h"
 #include "odbcserver.h"
@@ -218,8 +219,9 @@ static void clean_socket_lib(void);
 
 /*------------- Memory handling functions --------------------------------*/
 
-static void * safe_malloc(int size);
-static void * safe_realloc(void * ptr, int size);
+static void * safe_malloc(size_t size);
+static void * safe_array_malloc(size_t count, size_t width);
+static void * safe_realloc(void * ptr, size_t size);
 static db_column * alloc_column_buffer(int n);
 static void free_column_buffer(db_column **columns, int n);
 static void free_params(param_array **params, int cols);
@@ -270,6 +272,7 @@ static int num_out_params(int num_of_params, param_array* params);
 /* ------------- Error handling functions --------------------------------*/
 
 static diagnos get_diagnos(SQLSMALLINT handleType, SQLHANDLE handle, Boolean extendedErrors);
+static void append_error_msg(diagnos *diag, const char *text);
 
 /* ------------- Boolean functions ---------------------------------------*/
 
@@ -545,8 +548,7 @@ static db_result_msg db_connect(byte *args, db_state *state)
   
     if (!sql_success(result)) {
         diagnos = get_diagnos(SQL_HANDLE_DBC, connection_handle(state), extended_errors(state));
-        strcat((char *)diagnos.error_msg,
-               " Connection to database failed.");
+        append_error_msg(&diagnos, " Connection to database failed.");
         msg = encode_error_message((char *)diagnos.error_msg,
                                    extended_error(state, diagnos.sqlState),
                                    diagnos.nativeError );
@@ -582,7 +584,7 @@ static db_result_msg db_connect(byte *args, db_state *state)
                                       SQL_ATTR_AUTOCOMMIT,
                                       (SQLPOINTER)auto_commit_mode, 0))) {
         diagnos = get_diagnos(SQL_HANDLE_DBC, connection_handle(state), extended_errors(state));
-        strcat((char *)diagnos.error_msg, " Set autocommit mode failed.");
+        append_error_msg(&diagnos, " Set autocommit mode failed.");
 
         msg = encode_error_message((char*)diagnos.error_msg,
                                    extended_error(state, diagnos.sqlState),
@@ -1833,7 +1835,8 @@ static Boolean decode_params(db_state *state, char *buffer, int *index, param_ar
     TIMESTAMP_STRUCT* ts;
     char atomarray[MAXATOMLEN+1];
     
-    ei_get_type(buffer, index, &erl_type, &size);
+    if (ei_get_type(buffer, index, &erl_type, &size) < 0 || size < 0)
+        return FALSE;
     param = &(*params)[i];
 
     if(erl_type == ERL_ATOM_EXT) {
@@ -1866,7 +1869,7 @@ static Boolean decode_params(db_state *state, char *buffer, int *index, param_ar
                             param->offset += param->type.len;
                     } else if (erl_type == ERL_STRING_EXT) {
                             /* size from ei_get_type + null terminator from ei_decode_string */
-                            if (size + 1 > param->type.len) {
+                            if (size >= param->type.len) {
                                     return FALSE;
                             }
                             ei_decode_string(buffer, index, (char*)&(param->values.string[param->offset]));
@@ -2135,6 +2138,11 @@ static byte * receive_msg(int socket)
     }
     
     msg_len = length_buffer_to_size(lengthstr);
+    /* ei uses a signed int as its read index. */
+    if (msg_len > INT_MAX) {
+        close_socket(socket);
+        DO_EXIT(EXIT_SOCKET_RECV_MSGSIZE);
+    }
     
     buffer = (byte *)safe_malloc(msg_len);
 
@@ -2251,7 +2259,7 @@ static void clean_socket_lib(void)
     
 
 /*------------- Memory handling functions -------------------------------*/
-static void *safe_malloc(int size)
+static void *safe_malloc(size_t size)
 {
     void *memory;
   
@@ -2262,7 +2270,14 @@ static void *safe_malloc(int size)
     return memory;
 }
 
-static void *safe_realloc(void *ptr, int size)
+static void *safe_array_malloc(size_t count, size_t width)
+{
+    if (width != 0 && count > SIZE_MAX / width)
+        DO_EXIT(EXIT_ALLOC);
+    return safe_malloc(count * width);
+}
+
+static void *safe_realloc(void *ptr, size_t size)
 {
     void *memory;
 
@@ -2282,7 +2297,7 @@ static db_column * alloc_column_buffer(int n)
     int i;
     db_column *columns;
   
-    columns = (db_column *)safe_malloc(n * sizeof(db_column));
+    columns = (db_column *)safe_array_malloc(n, sizeof(db_column));
     for(i = 0; i < n; i++)
         columns[i].buffer = NULL;
   
@@ -2339,7 +2354,7 @@ static void clean_state(db_state *state)
 static SQLLEN* alloc_strlen_indptr(int n, int val)
 {
     int i;
-    SQLLEN* arr = (SQLLEN*)safe_malloc(n * sizeof(SQLLEN));
+    SQLLEN* arr = (SQLLEN*)safe_array_malloc(n, sizeof(SQLLEN));
 
     for( i=0; i < n; ++i )
         arr[i] = val;
@@ -2415,7 +2430,7 @@ static void init_param_column(param_array *params, char *buffer, int *index,
         params->type.len = sizeof(SQLINTEGER);
         params->type.col_size = COL_SQL_SMALLINT;
         params->values.integer =
-            (SQLINTEGER*)safe_malloc(num_param_values * params->type.len);
+            (SQLINTEGER*)safe_array_malloc(num_param_values, params->type.len);
         break;
     case USER_INT:
         params->type.sql = SQL_INTEGER;
@@ -2423,7 +2438,7 @@ static void init_param_column(param_array *params, char *buffer, int *index,
         params->type.len = sizeof(SQLINTEGER);
         params->type.col_size = COL_SQL_INTEGER;
         params->values.integer =
-            (SQLINTEGER*)safe_malloc(num_param_values * params->type.len);
+            (SQLINTEGER*)safe_array_malloc(num_param_values, params->type.len);
         break;
     case USER_TINY_INT:
         params->type.sql = SQL_TINYINT;
@@ -2431,7 +2446,7 @@ static void init_param_column(param_array *params, char *buffer, int *index,
         params->type.len = sizeof(SQLINTEGER);
         params->type.col_size = COL_SQL_TINYINT;
         params->values.integer =
-            (SQLINTEGER*)safe_malloc(num_param_values * params->type.len);
+            (SQLINTEGER*)safe_array_malloc(num_param_values, params->type.len);
         break;
     case USER_DECIMAL:
     case USER_NMERIC:
@@ -2445,16 +2460,15 @@ static void init_param_column(param_array *params, char *buffer, int *index,
         map_dec_num_2_c_column(&params->type, (int)precision, (int)scale);
         if( params->type.c == SQL_C_SLONG) {
             params->values.integer =
-                (SQLINTEGER *)safe_malloc(num_param_values * params->type.len);
+                (SQLINTEGER *)safe_array_malloc(num_param_values, params->type.len);
         } else if( params->type.c == SQL_C_DOUBLE) {
             params->values.floating =
-                (double *)safe_malloc(num_param_values * params->type.len);
+                (double *)safe_array_malloc(num_param_values, params->type.len);
         } else if(params->type.c == SQL_C_CHAR) {
             params->type.strlen_or_indptr_array
                 = alloc_strlen_indptr(num_param_values, SQL_NTS);
             params->values.string =
-                (byte *)safe_malloc(num_param_values *
-                                    sizeof(byte)* params->type.len);
+                (byte *)safe_array_malloc(num_param_values, params->type.len);
         }    
         break;
     case USER_CHAR:
@@ -2467,8 +2481,9 @@ static void init_param_column(param_array *params, char *buffer, int *index,
         } else {
              params->type.sql = SQL_VARCHAR;
         }
-        ei_decode_long(buffer, index, &length);
-        if (length < 0) length = 0;
+        if (ei_decode_long(buffer, index, &length) < 0 || length < 0 ||
+            length > INT_MAX - 1)
+            DO_EXIT(EXIT_PARAM_ARRAY);
         /* Max string length + string terminator */
          params->type.len = length+1;
          params->type.c = SQL_C_CHAR;
@@ -2477,8 +2492,7 @@ static void init_param_column(param_array *params, char *buffer, int *index,
          params->type.strlen_or_indptr_array
              = alloc_strlen_indptr(num_param_values, SQL_NTS);
          params->values.string =
-            (byte *)safe_malloc(num_param_values *
-                                sizeof(byte)* params->type.len);
+            (byte *)safe_array_malloc(num_param_values, params->type.len);
         
         break;
     case USER_WCHAR:
@@ -2492,8 +2506,9 @@ static void init_param_column(param_array *params, char *buffer, int *index,
             default:
                 params->type.sql = SQL_WLONGVARCHAR; break;
         }
-        ei_decode_long(buffer, index, &length);
-        if (length < 0) length = 0;
+        if (ei_decode_long(buffer, index, &length) < 0 || length < 0 ||
+            length > (long)(INT_MAX / sizeof(SQLWCHAR)) - 1)
+            DO_EXIT(EXIT_PARAM_ARRAY);
         /* Max string length + string terminator */
         params->type.len = (length+1)*sizeof(SQLWCHAR);
         params->type.c = SQL_C_WCHAR;
@@ -2502,21 +2517,23 @@ static void init_param_column(param_array *params, char *buffer, int *index,
         params->type.strlen_or_indptr_array
             = alloc_strlen_indptr(num_param_values, SQL_NTS);
         params->values.string =
-          (byte *)safe_malloc(num_param_values * sizeof(byte) * params->type.len);
+          (byte *)safe_array_malloc(num_param_values, params->type.len);
 
         break;
     // also SQL_BLOB
     case USER_LONGVARBINARY:
         // We need to properly setup and initialize StrLen_or_IndPtr argument.
         // For binary buffers, the value of StrLen_or_IndPtr must be the length of the data held in the buffer.
-        ei_decode_long(buffer, index, &length);
+        if (ei_decode_long(buffer, index, &length) < 0 || length < 0 ||
+            length > INT_MAX)
+            DO_EXIT(EXIT_PARAM_ARRAY);
         params->type.c = SQL_C_BINARY;
         params->type.sql = SQL_LONGVARBINARY;
         params->type.col_size = length;
         params->type.len = length;
         params->type.strlen_or_indptr_array
             = alloc_strlen_indptr(num_param_values, length);
-        params->values.string = (byte *)safe_malloc(num_param_values * length);
+        params->values.string = (byte *)safe_array_malloc(num_param_values, length);
         break;
     case USER_TIMESTAMP:
       params->type.sql = SQL_TYPE_TIMESTAMP;
@@ -2524,7 +2541,7 @@ static void init_param_column(param_array *params, char *buffer, int *index,
       params->type.c = SQL_C_TYPE_TIMESTAMP;
       params->type.col_size = (SQLUINTEGER)COL_SQL_TIMESTAMP;
       params->values.string =
-        (byte *)safe_malloc(num_param_values * params->type.len);
+        (byte *)safe_array_malloc(num_param_values, params->type.len);
       break;
     case USER_FLOAT:
         params->type.sql = SQL_FLOAT;
@@ -2533,7 +2550,7 @@ static void init_param_column(param_array *params, char *buffer, int *index,
         ei_decode_long(buffer, index, &length);
         params->type.col_size = (SQLUINTEGER)length;
         params->values.floating =
-            (double *)safe_malloc(num_param_values * params->type.len);
+            (double *)safe_array_malloc(num_param_values, params->type.len);
         break;
     case USER_REAL:
         params->type.sql = SQL_REAL;
@@ -2541,7 +2558,7 @@ static void init_param_column(param_array *params, char *buffer, int *index,
         params->type.len = sizeof(double);
         params->type.col_size = COL_SQL_REAL;
         params->values.floating =
-            (double *)safe_malloc(num_param_values * params->type.len);
+            (double *)safe_array_malloc(num_param_values, params->type.len);
         break;
     case USER_DOUBLE:
         params->type.sql = SQL_DOUBLE;
@@ -2549,7 +2566,7 @@ static void init_param_column(param_array *params, char *buffer, int *index,
         params->type.len = sizeof(double);
         params->type.col_size = COL_SQL_DOUBLE;
         params->values.floating =
-            (double *)safe_malloc(num_param_values * params->type.len);
+            (double *)safe_array_malloc(num_param_values, params->type.len);
         break;
     case USER_BOOLEAN:
         params->type.sql = SQL_BIT;
@@ -2557,7 +2574,7 @@ static void init_param_column(param_array *params, char *buffer, int *index,
         params->type.len = sizeof(byte);
         params->type.col_size = params->type.len;
         params->values.boolean =
-                (byte *)safe_malloc(num_param_values * params->type.len);
+                (byte *)safe_array_malloc(num_param_values, params->type.len);
         break;
     }
     params->offset = 0;
@@ -2583,7 +2600,7 @@ static void init_param_statement(int cols, SQLLEN num_param_values,
     int i;
 
     status -> param_status_array =
-        (SQLUSMALLINT *)safe_malloc(num_param_values * sizeof(SQLUSMALLINT));
+        (SQLUSMALLINT *)safe_array_malloc(num_param_values, sizeof(SQLUSMALLINT));
 
     for(i=0; i<num_param_values; i++) {
             status -> param_status_array[i] = SQL_PARAM_PROCEED;
@@ -2738,7 +2755,7 @@ static param_array * bind_parameter_arrays(char *buffer, int *index,
     void *Values;
     param_array *params;
     
-    params = (param_array *)safe_malloc(cols * sizeof(param_array)); 
+    params = (param_array *)safe_array_malloc(cols, sizeof(param_array));
     
     for (i = 0; i < cols; i++) {
     
@@ -2874,8 +2891,7 @@ static db_result_msg more_result_sets(db_state *state)
            sets */
         exists_more_result_sets(state) = FALSE;
         diagnos = get_diagnos(SQL_HANDLE_STMT, statement_handle(state), extended_errors(state));
-        strcat((char *)diagnos.error_msg,
-               "Failed to create on of the result sets");
+        append_error_msg(&diagnos, "Failed to create one of the result sets");
         msg = encode_error_message((char*)diagnos.error_msg,
                                    extended_error(state, diagnos.sqlState),
                                    diagnos.nativeError);
@@ -2889,6 +2905,15 @@ static Boolean sql_success(SQLRETURN result)
 }
 
 /* ------------- Error handling functions --------------------------------*/
+
+static void append_error_msg(diagnos *diag, const char *text)
+{
+    char *msg = (char *)diag->error_msg;
+    size_t used = strlen(msg);
+    size_t available = sizeof(diag->error_msg) - used - 1;
+    if (available > 0)
+        strncat(msg, text, available);
+}
 
 /* Description: An ODBC function can post zero or more diagnostic records
    each time it is called. This function loops through the current set of
@@ -2938,12 +2963,11 @@ static diagnos get_diagnos(SQLSMALLINT handleType, SQLHANDLE handle, Boolean ext
     }
     
     if(acc_errmsg_size == 0) {
-        strcat((char *)diagnos.error_msg,
-               "No SQL-driver information available.");
+        append_error_msg(&diagnos, "No SQL-driver information available.");
     }
     else if (!extendedErrors){
-        strcat(strcat((char *)diagnos.error_msg, " SQLSTATE IS: "),
-               (char *)diagnos.sqlState);
+        append_error_msg(&diagnos, " SQLSTATE IS: ");
+        append_error_msg(&diagnos, (char *)diagnos.sqlState);
     }
     return diagnos;
 }
